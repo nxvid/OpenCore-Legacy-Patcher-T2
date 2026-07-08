@@ -160,11 +160,23 @@ class BuildMiscellaneous:
             re_block_args.append("media")
 
         return re_block_args
-    
+
     def _re_generate_patch_arguments(self) -> list:
-        """Generate RestrictEvents patch arguments."""
+        """Generate RestrictEvents patch arguments.
+
+        sbvmm must be injected for T2 Macs regardless of serial_settings because
+        macOS Tahoe's installer preflight checks SupportedDeviceModels via
+        RestrictEvents at install time.  When serial_settings is "Advanced" the
+        original condition (serial_settings == "None" or secure_status is False)
+        never fires, leaving revpatch=sbvmm absent from the 4D1FDA02 NVRAM key
+        and causing BIPreflightError Code 9 (J680AP / MacBookPro15,1 confirmed).
+        """
         re_patch_args = []
-        if self.constants.allow_oc_everywhere is False and (self.constants.serial_settings == "None" or self.constants.secure_status is False):
+        if self.constants.allow_oc_everywhere is False and (
+            self.constants.serial_settings == "None"
+            or self.constants.secure_status is False
+            or self._is_t2_mac()  # T2 always needs sbvmm regardless of serial setting
+        ):
             re_patch_args.append("sbvmm")
 
         if self.model in smbios_data.smbios_dictionary:
@@ -181,14 +193,14 @@ class BuildMiscellaneous:
                 "CPUFriend.kext", self.constants.cpufriend_version, self.constants.cpufriend_path
             )
 
-            pp_map_path = Path(self.constants.platform_plugin_plist_path) / Path(f"{self.model}/Info.plist")
+            pp_map_path = Path(self.constants.platform_plugin_plist_path) / f"{self.model}/Info.plist"
             if not pp_map_path.exists():
                 raise Exception(f"{pp_map_path} does not exist for {self.model}.")
-            
+
             Path(self.constants.pp_kext_folder).mkdir(parents=True, exist_ok=True)
             Path(self.constants.pp_contents_folder).mkdir(parents=True, exist_ok=True)
             shutil.copy(pp_map_path, self.constants.pp_contents_folder)
-            
+
             kf_obj = support.BuildSupport(self.model, self.constants, self.config).get_kext_by_bundle_path("CPUFriendDataProvider.kext")
             if kf_obj:
                 kf_obj["Enabled"] = True
@@ -205,7 +217,7 @@ class BuildMiscellaneous:
         builder.enable_kext("IOFireWireFamily.kext", self.constants.fw_kext, self.constants.fw_family_path)
         builder.enable_kext("IOFireWireSBP2.kext", self.constants.fw_kext, self.constants.fw_sbp2_path)
         builder.enable_kext("IOFireWireSerialBusProtocolTransport.kext", self.constants.fw_kext, self.constants.fw_bus_path)
-        
+
         fw_plugin = builder.get_kext_by_bundle_path("IOFireWireFamily.kext/Contents/PlugIns/AppleFWOHCI.kext")
         if fw_plugin:
             fw_plugin["Enabled"] = True
@@ -224,7 +236,7 @@ class BuildMiscellaneous:
         if not self.constants.custom_model and self.computer.internal_keyboard_type and self.computer.trackpad_type:
             builder = support.BuildSupport(self.model, self.constants, self.config)
             builder.enable_kext("AppleUSBTopCase.kext", self.constants.topcase_version, self.constants.top_case_path)
-            
+
             for part in ["AppleUSBTCButtons.kext", "AppleUSBTCKeyboard.kext", "AppleUSBTCKeyEventDriver.kext"]:
                 obj = builder.get_kext_by_bundle_path(f"AppleUSBTopCase.kext/Contents/PlugIns/{part}")
                 if obj:
@@ -291,9 +303,9 @@ class BuildMiscellaneous:
         """USB Handler."""
         if not self._is_t2_mac():
             logging.info("Your Mac is not affected by Unsupported Mantissa speed kernel panics, continuing with USB mapping.")
-            usb_map_path = Path(self.constants.plist_folder_path) / Path("AppleUSBMaps/Info.plist")
-            usb_map_tahoe_path = Path(self.constants.plist_folder_path) / Path("AppleUSBMaps/Info-Tahoe.plist")
-            
+            usb_map_path = Path(self.constants.plist_folder_path) / "AppleUSBMaps/Info.plist"
+            usb_map_tahoe_path = Path(self.constants.plist_folder_path) / "AppleUSBMaps/Info-Tahoe.plist"
+
             if (
                 usb_map_path.exists() and usb_map_tahoe_path.exists()
                 and (self.constants.allow_oc_everywhere is False or self.constants.allow_native_spoofs is True)
@@ -306,16 +318,16 @@ class BuildMiscellaneous:
                 Path(self.constants.map_kext_folder_tahoe).mkdir(parents=True, exist_ok=True)
                 Path(self.constants.map_contents_folder).mkdir(parents=True, exist_ok=True)
                 Path(self.constants.map_contents_folder_tahoe).mkdir(parents=True, exist_ok=True)
-                
+
                 shutil.copy(usb_map_path, self.constants.map_contents_folder)
-                shutil.copy(usb_map_tahoe_path, self.constants.map_contents_folder_tahoe / Path("Info.plist"))
-                
+                shutil.copy(usb_map_tahoe_path, Path(self.constants.map_contents_folder_tahoe) / "Info.plist")
+
                 builder = support.BuildSupport(self.model, self.constants, self.config)
                 m1 = builder.get_kext_by_bundle_path("USB-Map.kext")
                 m2 = builder.get_kext_by_bundle_path("USB-Map-Tahoe.kext")
                 if m1: m1["Enabled"] = True
                 if m2: m2["Enabled"] = True
-                
+
                 if self.model in model_array.Missing_USB_Map_Ventura and self.constants.serial_settings not in ["Moderate", "Advanced"]:
                     if m1: m1["MinKernel"] = "22.0.0"
 
@@ -329,7 +341,7 @@ class BuildMiscellaneous:
                 for injector in ["AppleUSBOHCI.kext", "AppleUSBOHCIPCI.kext", "AppleUSBUHCI.kext", "AppleUSBUHCIPCI.kext"]:
                     obj = builder.get_kext_by_bundle_path(f"USB1.1-Injector.kext/Contents/PlugIns/{injector}")
                     if obj: obj["Enabled"] = True
-                
+
                 m1 = builder.get_kext_by_bundle_path("USB-Map.kext")
                 if m1: m1["MaxKernel"] = ""
         else:
@@ -360,7 +372,7 @@ class BuildMiscellaneous:
         logging.info("- Adding OpenCanopy GUI")
         shutil.copy(self.constants.gui_path, self.constants.oc_folder)
         builder = support.BuildSupport(self.model, self.constants, self.config)
-        
+
         for efi_bin in ["OpenCanopy.efi", "OpenRuntime.efi", "OpenLinuxBoot.efi", "ResetNvramEntry.efi"]:
             obj = builder.get_efi_binary_by_path(efi_bin, "UEFI", "Drivers")
             if obj: obj["Enabled"] = True
@@ -388,7 +400,7 @@ class BuildMiscellaneous:
         try:
             builder = support.BuildSupport(self.model, self.constants, self.config)
             identifiers = ["com.apple.driver.AppleSSE", "com.apple.driver.AppleKeyStore", "com.apple.driver.AppleCredentialManager"]
-            
+
             self.config.setdefault("Kernel", {}).setdefault("Block", [])
             for identifier in identifiers:
                 item = builder.get_item_by_kv(self.config["Kernel"]["Block"], "Identifier", identifier)
@@ -415,19 +427,16 @@ class BuildMiscellaneous:
         """
         find_bytes = patch_dict.get("Find")
         replace_bytes = patch_dict.get("Replace")
-    
-        # Wenn sie unterschiedlich sind, loggen wir den Fehler
+
         if find_bytes != replace_bytes:
             logging.error(f"Patch-Fehler: 'Find' und 'Replace' bytes sind NICHT identisch für '{patch_dict.get('Comment')}'.")
             logging.error(f"Patch failure: Find and replace bytes aren't identical for '{patch_dict.get('Comment')}'.")
             logging.info("Bitte aktualisieren Sie den App falls eine neuere Version vorhanden ist.")
             logging.info("Please update the app if a newer version is available")
             sys.exit(3)
-            # Hier wird NICHT False zurückgegeben, da du sagtest, bei identisch sei alles gut.
-            # Falls du den Patch trotz Fehler trotzdem hinzufügen willst, lass es so stehen.
-        
+
         return True
-    
+
     def _t2_handling(self) -> None:
         """T2 Security Chip Handler."""
         if not self._is_t2_mac():
@@ -469,13 +478,9 @@ class BuildMiscellaneous:
         try:
             APPLE_NVRAM_UUID = "7C436110-AB2A-4BBB-A880-FE41995C9F82"
             logging.info("- Skipping Language and Region selection (all T2 models)")
-            
-            # Format 'en-US:0' as a raw byte sequence terminated by a null byte or written as exact hex data
+
             prev_lang_bytes = b"en-US:0"
-            
             self._set_nvram_value(APPLE_NVRAM_UUID, "prev-lang:kbd", prev_lang_bytes, overwrite=True)
-            
-            # Force the global language/locale environment variables to anchor the region
             self._set_nvram_value(APPLE_NVRAM_UUID, "AppleLanguages", ["en-US"], overwrite=True)
             self._set_nvram_value(APPLE_NVRAM_UUID, "AppleLocale", "en_US", overwrite=True)
         except Exception as e:
@@ -492,7 +497,7 @@ class BuildMiscellaneous:
             logging.exception("Stack Trace:")
             logging.info("Please try again later.")
             sys.exit(3)
-        
+
         if self.model in ["MacBookAir8,1", "MacBookAir8,2"]:
             try:
                 logging.info("Applying patches for MacBookAir8,1 or 8,2 to fix CPU topology / thread pooling panic layouts")
@@ -502,7 +507,7 @@ class BuildMiscellaneous:
                 logging.exception("Stack Trace:")
                 logging.info("Please try again later.")
                 sys.exit(3)
-            
+
         # Structure guarding for OpenCore NVRAM delete layout
         self.config.setdefault("NVRAM", {}).setdefault("Delete", {})
         if APPLE_NVRAM_UUID not in self.config["NVRAM"]["Delete"]:
@@ -521,14 +526,11 @@ class BuildMiscellaneous:
             logging.exception("Stack Trace:")
             logging.info("Please try again later.")
             sys.exit(3)
-        
+
         # Allows booting macOS 26 Tahoe's installer via OpenCore on T2 Macs
         self.config.setdefault('Kernel', {}).setdefault('Patch', [])
         kernel_patches = self.config['Kernel']['Patch']
-        
-        # einen sicheren Weg, die patches zu implementieren ist es durch die _validate_patch-Variable zu verifizieren, damit Sie sicher stellen können, dass die Find -und-Replace Bytes diesebe Länge haben, können Sie mehr hier erfahren: https://raw.githubusercontent.com/albert-mueller/OpenCore-Legacy-Patcher-T2/refs/heads/main/sichere%20Injizierung%20von%20Patches%20f%C3%BCr%20T2%20Macs.txt
-        # ... [Integration für alle weiteren Patches analog] ...
-        
+
         try:
             # 1. Disable xART validation capacity loop checks safely (Symbolic Base Path)
             if not any(p.get("Comment") == "Bypass XARTDisableLog limits (Tahoe Cache Fix)" for p in kernel_patches):
@@ -540,8 +542,8 @@ class BuildMiscellaneous:
                     "Count": 1,
                     "Enabled": True,
                     "MinKernel": "24.0.0",
-                    "Find": binascii.unhexlify("554889E5"),        # push rbp; mov rbp, rsp [3]
-                    "Replace": binascii.unhexlify("31C0C390"),     # xor eax, eax; ret; nop
+                    "Find": binascii.unhexlify("554889E5"),
+                    "Replace": binascii.unhexlify("31C0C390"),
                     "Mask": b"",
                     "ReplaceMask": b"",
                     "Limit": 0,
@@ -556,13 +558,13 @@ class BuildMiscellaneous:
                 new_patch = {
                     "Arch": "x86_64",
                     "Identifier": "com.apple.driver.AppleSEPManager",
-                    "Base": "__ZN21AppleSEPDeviceService18getSendOolMaxPagesEv", # Korrigiertes Symbol [1], [2]
+                    "Base": "__ZN21AppleSEPDeviceService18getSendOolMaxPagesEv",
                     "Comment": "Hardcode SEP OOL Max Send Pages Limit",
                     "Count": 1,
                     "Enabled": True,
                     "MinKernel": "24.0.0",
-                    "Find": binascii.unhexlify("554889E5"),        # Standard Funktions-Prolog [4]
-                    "Replace": binascii.unhexlify("B840000000C3"), # mov eax, 0x40 (64 pages); ret
+                    "Find": binascii.unhexlify("554889E5"),
+                    "Replace": binascii.unhexlify("B840000000C3"),
                     "Mask": b"",
                     "ReplaceMask": b"",
                     "Limit": 0,
@@ -575,18 +577,14 @@ class BuildMiscellaneous:
             # 3. AppleKeyStoreUserClient deadline check bypass
             if not any(p.get("Comment") == "Bypass AppleKeyStore Deadline Mismatch (Tahoe Fix)" for p in kernel_patches):
                 new_patch = {
-                     "Arch": "x86_64",
-                    "Base": "", 
+                    "Arch": "x86_64",
+                    "Base": "",
                     "Comment": "Bypass AppleKeyStore Deadline Mismatch (Tahoe Fix)",
                     "Count": 1,
                     "Enabled": True,
                     "Identifier": "com.apple.driver.AppleKeyStore",
-                    # Sucht nach dem Funktionsprolog von check_lock_assert_deadline
-                    # Entspricht: push rbp; mov rbp, rsp; push r15; push r14; push rbx; push rax
                     "Find": binascii.unhexlify("554889E5415741565350"),
                     "Mask": b"",
-                    # Ersetzt durch: xor eax, eax ; ret ; nops...
-                    # Simuliert eine erfolgreiche Prüfung (kIOReturnSuccess)
                     "Replace": binascii.unhexlify("31C0C390909090909090"),
                     "ReplaceMask": b"",
                     "MinKernel": "24.0.0",
@@ -602,9 +600,9 @@ class BuildMiscellaneous:
             if not any(p.get("Comment") == "Bypass T2 USB handshake (Tahoe fix)" for p in kernel_patches):
                 new_patch = {
                     "Arch": "x86_64",
-                    "Base": "",  # Suche über Byte-Signatur, da Symbole gestrippt sind
+                    "Base": "",
                     "Comment": "Bypass T2 USB handshake (Tahoe fix)",
-                    "Count": 1,   # Verhindert Kollateralschäden durch Mehrfachtreffer
+                    "Count": 1,
                     "Enabled": True,
                     "Identifier": "com.apple.driver.usb.AppleUSBXHCI",
                     "MinKernel": "24.0.0",
@@ -626,22 +624,11 @@ class BuildMiscellaneous:
                     "Arch": "x86_64",
                     "Comment": "Bypass AppleBCMWLANCore long start timeout",
                     "Enabled": True,
-                    "Identifier": "com.apple.iokit.AppleBCMWLANCore", # Der Treiber aus deinem Log [1]
+                    "Identifier": "com.apple.iokit.AppleBCMWLANCore",
                     "MaxKernel": "",
-                    "MinKernel": "24.0.0", # sodass dieses Patch auch ladet in die Installationsprogramm von macOS 26 Tahoe
-                    # Wir suchen den Funktionsanfang von initWithAddressAndPeerManager aus der Quelle [3]:
-                    # 55          PUSH RBP
-                    # 48 89 E5    MOV RBP, RSP
-                    # 41 57       PUSH R15
-                    # 41 56       PUSH R14
-                    # 41 55       PUSH R13
-                    # 41 54       PUSH R12
-                    "Find": binascii.unhexlify("554889E54157415641554154"), 
-                        
-                    # Wir ersetzen den Start durch ein sofortiges "RET" (C3) und NOPs (90),
-                    # damit die Funktion sofort ohne Verzögerung zurückkehrt:
+                    "MinKernel": "24.0.0",
+                    "Find": binascii.unhexlify("554889E54157415641554154"),
                     "Replace": binascii.unhexlify("C39090909090909090909090"),
-                        
                     "Limit": 0,
                     "Skip": 0,
                     "Count": 1
@@ -651,7 +638,7 @@ class BuildMiscellaneous:
                     kernel_patches.append(new_patch)
 
             # Experimental Patches
-            if enable_experimental_patches == True:
+            if enable_experimental_patches is True:
                 # Experimental Patch 1: processInterrupts
                 if not any(p.get("Comment") == "Bypass AppleUSBVHCI::processInterrupts to prevent protocol-driven panics" for p in kernel_patches):
                     new_patch = {
@@ -685,7 +672,6 @@ class BuildMiscellaneous:
             logging.info("Please try again later.")
             sys.exit(3)
 
-            
         # Bypass osinstallersetupd bridge device validation checks (Fixes Attestation Error -10000)
         try:
             logging.info("- Injecting User-Space Attestation bypass flags (Fixes Error -10000)")
@@ -696,16 +682,10 @@ class BuildMiscellaneous:
             logging.exception("Stack Trace:")
             logging.info("Please try again later.")
             sys.exit(3)
-        
-        if enable_experimental_patches==True: #soll normalerweise dieser Funktion niemals True rückgeben, ohne dass der Benutzer selbst ins Code eingreift
-            # corecrypto-Patches komplett entfernt - diese verstecken das echte Problem und beheben nichts
-            # NotebookLLM-generierten Patches, überprüfung und testen erforderlich:
-            # bitte beachten Sie, dass dieser Patch noch nicht überprüft ist und kann Kernel Panic oder andere unerwünschte Verhalten verursachen
-            # Seien Sie momentan mit diese Patches vorsichtig bevor sie es aktivieren
-            # Patch-Konfiguration für AppleUSBVHCI auf macOS Tahoe (Kernel 24.x)
-            # Ziel: Verhindern von Panics bei T2-Kommunikationsfehlern
+
+        if enable_experimental_patches is True:
             try:
-                if not any(p.get("Comment") == "Bypass AppleUSBVHCI::processInterrupts to prevent protocol-driven panics" for p in kernel_patches): #von NotebookLLM-generierten Patch
+                if not any(p.get("Comment") == "Bypass AppleUSBVHCI::processInterrupts to prevent protocol-driven panics" for p in kernel_patches):
                     logging.info("Aktivierung von AppleUSBVHCI process interrupts patches")
                     logging.info("Enabling AppleUSBVHCI process interrupts patches")
                     kernel_patches.append([
@@ -714,18 +694,8 @@ class BuildMiscellaneous:
                             "Comment": "Bypass AppleUSBVHCI::processInterrupts to prevent protocol-driven panics",
                             "Enabled": True,
                             "Identifier": "com.apple.driver.usb.AppleUSBVHCI",
-                            "Base": "",  # Find-Byte Pfad, da Symbole oft variieren
-                            "Count": 1,
-                            "MinKernel": "24.0.0",
-                            "MaxKernel": "",
-                            "Mask": b"",
-                            "ReplaceMask": b"",
-                            "Limit": 0,
-                            "Skip": 0,
-                            # Exakter Funktionsbeginn von processInterrupts [1]:
-                            # PUSH RBP; MOV RBP,RSP; PUSH R15; PUSH R14; PUSH R13; PUSH R12; PUSH RBX; SUB RSP,0x28
+                            "Base": "", "Count": 1, "MinKernel": "24.0.0", "MaxKernel": "", "Mask": b"", "ReplaceMask": b"", "Limit": 0, "Skip": 0,
                             "Find": binascii.unhexlify("554889E54157415641554154534883EC28"),
-                            # Sofortiger RET (C3), Rest mit NOPs (90) auffüllen
                             "Replace": binascii.unhexlify("C390909090909090909090909090909090")
                         },
                         {
@@ -733,15 +703,7 @@ class BuildMiscellaneous:
                             "Comment": "Bypass AppleUSBVHCI::hardwareException (Suppress firmware exceptions)",
                             "Enabled": True,
                             "Identifier": "com.apple.driver.usb.AppleUSBVHCI",
-                            "Base": "",
-                            "Count": 1,
-                            "MinKernel": "24.0.0",
-                            "MaxKernel": "",
-                            "Mask": b"",
-                            "ReplaceMask": b"",
-                            "Limit": 0,
-                            "Skip": 0,
-                            # Funktionsbeginn hardwareException [2]: 
+                            "Base": "", "Count": 1, "MinKernel": "24.0.0", "MaxKernel": "", "Mask": b"", "ReplaceMask": b"", "Limit": 0, "Skip": 0,
                             "Find": binascii.unhexlify("554889E5488B87A80300000FB6B7D0000000"),
                             "Replace": binascii.unhexlify("C390909090909090909090909090909090")
                         }
